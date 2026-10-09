@@ -3,11 +3,20 @@
 // 添付の画像・PDF を OpenAI で読み取って、家族アカウントのドライブに年度別で保存し、全文を返信する。
 
 import type { Env } from './types';
-import { botApi, type DiscordAttachment, type DiscordMessage, type DiscordThread } from './discord';
-import { ensureFolder, uniqueName, uploadFile } from './drive';
+import {
+  botApi,
+  buttons,
+  downloadAttachment,
+  postMessageWithFile,
+  type ActionRow,
+  type DiscordAttachment,
+  type DiscordMessage,
+  type DiscordThread,
+} from './discord';
+import { downloadFile, ensureFolder, uniqueName, uploadFile } from './drive';
 import { GoogleApiError, GoogleAuthError } from './google';
 import { ocrOtayori } from './openai';
-import { todayYMD, type YMD } from './time';
+import { todayYMD, ymdString, type YMD } from './time';
 
 /** 1回の実行で処理する最大枚数（Workers 無料プランの外部通信回数 50 回に収めるため） */
 const MAX_FILES_PER_RUN = 3;
@@ -96,6 +105,39 @@ interface FileRow {
   ocr_text: string | null;
   drive_file_id: string | null;
   drive_name: string | null;
+}
+
+/** おたよりから読み取った予定候補（Phase 7：おたより↔カレンダー連携） */
+export interface OtayoriEventRow {
+  id: number;
+  attachment_id: string;
+  event_date: string;
+  title: string;
+  kind: string;
+}
+
+export interface OtayoriEventWithSource extends OtayoriEventRow {
+  file_title: string;
+  thread_id: string;
+  drive_file_id: string | null;
+}
+
+export async function eventsForAttachment(env: Env, attachmentId: string): Promise<OtayoriEventRow[]> {
+  const { results } = await env.DB.prepare('SELECT * FROM otayori_events WHERE attachment_id = ? ORDER BY id')
+    .bind(attachmentId)
+    .all<OtayoriEventRow>();
+  return results;
+}
+
+/** 予定候補1件を、追加元のおたより（題名・スレッド・ドライブ）とあわせて取得する */
+export async function getOtayoriEvent(env: Env, id: number): Promise<OtayoriEventWithSource | null> {
+  return env.DB.prepare(
+    `SELECT e.id, e.attachment_id, e.event_date, e.title, e.kind, f.title AS file_title, f.thread_id, f.drive_file_id
+     FROM otayori_events e JOIN otayori_files f ON f.attachment_id = e.attachment_id
+     WHERE e.id = ?`,
+  )
+    .bind(id)
+    .first<OtayoriEventWithSource>();
 }
 
 /** おたよりOCRを始めた時点（これより前の投稿は処理しない） */
@@ -236,12 +278,13 @@ async function setStatus(env: Env, attachmentId: string, status: string, error: 
     .run();
 }
 
-async function reply(env: Env, msg: DiscordMessage, content: string, reference = true) {
+async function reply(env: Env, msg: DiscordMessage, content: string, reference = true, components: ActionRow[] = []) {
   await botApi(env.DISCORD_BOT_TOKEN, `/channels/${msg.channel_id}/messages`, {
     method: 'POST',
     body: JSON.stringify({
       content,
       allowed_mentions: { parse: [] },
+      ...(components.length ? { components } : {}),
       ...(reference ? { message_reference: { message_id: msg.id, fail_if_not_exists: false } } : {}),
     }),
   });
@@ -267,36 +310,43 @@ async function processAttachment(env: Env, msg: DiscordMessage, att: DiscordAtta
     .run();
 
   try {
-    const fileRes = await fetch(att.url);
-    if (!fileRes.ok) throw new Error(`添付ファイルの取得に失敗 (${fileRes.status})`);
-    const data = await fileRes.arrayBuffer();
+    // 大きな画像は縮小した JPEG になる（読み取り・保存ともにこちらを使う）
+    const { data, contentType } = await downloadAttachment(att, type);
+    const posted = todayYMD(env.TIMEZONE, new Date(msg.timestamp));
 
     // 1. 読み取り（済んでいれば省略）
     let title = row.title;
     let text = row.ocr_text;
     if (title === null || text === null) {
-      const ocr = await ocrOtayori(env, { data, contentType: type, filename: att.filename });
+      const ocr = await ocrOtayori(env, { data, contentType, filename: att.filename }, ymdString(posted));
       title = safeTitle(ocr.title);
       text = ocr.text;
-      await env.DB.prepare(
-        "UPDATE otayori_files SET title = ?, ocr_text = ?, input_tokens = ?, output_tokens = ?, updated_at = datetime('now') WHERE attachment_id = ?",
-      )
-        .bind(title, text, ocr.inputTokens, ocr.outputTokens, att.id)
-        .run();
+      await env.DB.batch([
+        env.DB.prepare(
+          "UPDATE otayori_files SET title = ?, ocr_text = ?, input_tokens = ?, output_tokens = ?, updated_at = datetime('now') WHERE attachment_id = ?",
+        ).bind(title, text, ocr.inputTokens, ocr.outputTokens, att.id),
+        ...ocr.events.map((e) =>
+          env.DB.prepare('INSERT INTO otayori_events (attachment_id, event_date, title, kind) VALUES (?, ?, ?, ?)').bind(
+            att.id,
+            e.date,
+            e.title,
+            e.kind,
+          ),
+        ),
+      ]);
     }
 
     // 2. ドライブに保存（済んでいれば省略）
-    const posted = todayYMD(env.TIMEZONE, new Date(msg.timestamp));
     const fy = fiscalYear(posted);
     let driveName = row.drive_name;
     let link = row.drive_file_id ? `https://drive.google.com/file/d/${row.drive_file_id}/view` : null;
     if (!row.drive_file_id) {
       const folderId = await ensureFolder(env, env.OTAYORI_DRIVE_FOLDER_ID, `${fy}年度`);
-      driveName = await uniqueName(env, folderId, `${yyyymmdd(posted)}_${title}`, EXT_BY_TYPE[type]);
+      driveName = await uniqueName(env, folderId, `${yyyymmdd(posted)}_${title}`, EXT_BY_TYPE[contentType]);
       const uploaded = await uploadFile(env, {
         folderId,
         name: driveName,
-        mimeType: type,
+        mimeType: contentType,
         description: (text || '（文字は読み取れませんでした）').slice(0, MAX_DESCRIPTION),
         data,
       });
@@ -314,7 +364,14 @@ async function processAttachment(env: Env, msg: DiscordMessage, att: DiscordAtta
     const firstChunks = first.length > 2000 ? [header, shown[0]] : [first];
     const rest = [...firstChunks.slice(1), ...shown.slice(1)];
     if (chunks.length > MAX_REPLY_MESSAGES) rest.push('…（続きはドライブのファイルの「説明」欄にあります）');
-    await reply(env, msg, firstChunks[0]);
+    const events = await eventsForAttachment(env, att.id);
+    const components = [
+      buttons([
+        ...(events.length ? [{ customId: `otayori-add:${att.id}`, label: '📅 カレンダーに追加' }] : []),
+        { customId: `otayori-announce:${att.id}`, label: '📢 お知らせに投稿', style: 2 },
+      ]),
+    ];
+    await reply(env, msg, firstChunks[0], true, components);
     for (const c of rest) await reply(env, msg, c, false);
 
     await setStatus(env, att.id, 'done');
@@ -334,5 +391,79 @@ async function processAttachment(env: Env, msg: DiscordMessage, att: DiscordAtta
     if (attempts >= MAX_ATTEMPTS) {
       await reply(env, msg, `⚠️ 「${att.filename}」の読み取りに失敗しました。お手数ですが、もう一度投稿してください。`).catch(() => {});
     }
+  }
+}
+
+// ───────────── お知らせへの投稿 ─────────────
+
+/** Bot が添付できるファイルの大きさの上限（サーバーのブーストなしで 10MB） */
+const MAX_ANNOUNCE_FILE = 10 * 1024 * 1024;
+
+export interface AnnounceState {
+  title: string | null;
+  status: string;
+  announced_message_id: string | null;
+  announced_by: string | null;
+}
+
+export async function getAnnounceState(env: Env, attachmentId: string): Promise<AnnounceState | null> {
+  return env.DB.prepare('SELECT title, status, announced_message_id, announced_by FROM otayori_files WHERE attachment_id = ?')
+    .bind(attachmentId)
+    .first<AnnounceState>();
+}
+
+export const announcedUrl = (env: Env, messageId: string) =>
+  `https://discord.com/channels/${env.GUILD_ID}/${env.ANNOUNCE_CHANNEL_ID}/${messageId}`;
+
+export type AnnounceResult =
+  | { ok: true; messageUrl: string; fileAttached: boolean }
+  | { ok: false; reason: 'not-found' }
+  | { ok: false; reason: 'already'; messageId: string; by: string | null };
+
+/**
+ * おたより（読み取り・保存が済んだもの）を #📣-お知らせ に投稿する。
+ * ひとことコメント・題名・元の投稿とドライブへのリンクに、ドライブに保存したファイルを添付する。同じおたよりは一度だけ
+ */
+export async function announceOtayori(env: Env, attachmentId: string, comment: string, by: string): Promise<AnnounceResult> {
+  // 同時に押されても一度だけ投稿するよう、先に「投稿中」の印を付ける
+  const claimed = await env.DB.prepare(
+    "UPDATE otayori_files SET announced_message_id = 'posting', announced_by = ? WHERE attachment_id = ? AND status = 'done' AND announced_message_id IS NULL",
+  )
+    .bind(by, attachmentId)
+    .run();
+  if (!claimed.meta.changes) {
+    const row = await getAnnounceState(env, attachmentId);
+    if (!row || row.status !== 'done') return { ok: false, reason: 'not-found' };
+    return { ok: false, reason: 'already', messageId: row.announced_message_id ?? 'posting', by: row.announced_by };
+  }
+
+  try {
+    const row = (await env.DB.prepare('SELECT * FROM otayori_files WHERE attachment_id = ?').bind(attachmentId).first<FileRow>())!;
+    const threadUrl = `https://discord.com/channels/${env.GUILD_ID}/${row.thread_id}`;
+    const driveUrl = row.drive_file_id ? `https://drive.google.com/file/d/${row.drive_file_id}/view` : null;
+
+    let file: { name: string; data: ArrayBuffer; contentType: string } | undefined;
+    if (row.drive_file_id) {
+      try {
+        const f = await downloadFile(env, row.drive_file_id);
+        if (f.data.byteLength <= MAX_ANNOUNCE_FILE) file = { name: row.drive_name ?? row.filename, ...f };
+      } catch (e) {
+        console.error('announce: drive download failed', attachmentId, e); // 添付なしで、リンクだけ投稿する
+      }
+    }
+
+    const links = [`[元の投稿を見る](<${threadUrl}>)`, ...(driveUrl ? [`[ドライブで開く](<${driveUrl}>)`] : [])].join('｜');
+    const content = [
+      ...(comment ? [`📢 ${comment}`] : []),
+      `📄 **${row.title ?? 'おたより'}**`,
+      `-# 📮 おたより等提出より（${by} さん）｜${links}`,
+    ].join('\n');
+
+    const posted = await postMessageWithFile(env.DISCORD_BOT_TOKEN, env.ANNOUNCE_CHANNEL_ID, { content }, file);
+    await env.DB.prepare('UPDATE otayori_files SET announced_message_id = ? WHERE attachment_id = ?').bind(posted.id, attachmentId).run();
+    return { ok: true, messageUrl: announcedUrl(env, posted.id), fileAttached: !!file };
+  } catch (e) {
+    await env.DB.prepare('UPDATE otayori_files SET announced_message_id = NULL, announced_by = NULL WHERE attachment_id = ?').bind(attachmentId).run();
+    throw e;
   }
 }

@@ -11,6 +11,8 @@ BOT_GOOGLE_EMAIL = "your-family-account@example.com"
 # おたよりOCR（Phase 3）
 OTAYORI_CHANNEL_ID = "YOUR_OTAYORI_FORUM_CHANNEL_ID"
 OTAYORI_DRIVE_FOLDER_ID = "YOUR_DRIVE_FOLDER_ID"
+# おたよりの返信の「📢 お知らせに投稿」ボタンで投稿するテキストチャンネル（例：#📣-お知らせ）のID
+ANNOUNCE_CHANNEL_ID = "YOUR_ANNOUNCE_CHANNEL_ID"
 OPENAI_MODEL = "gpt-5-mini"
 OPENAI_REASONING_EFFORT = "minimal"
 # AIコンシェルジュ（Phase 4）

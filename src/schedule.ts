@@ -4,6 +4,7 @@
 import type { CalendarReg, Env, Member, ScheduleItem } from './types';
 import { GoogleAuthError, isSubCalendarId, listGoogleItemsBetween, type RangeItem } from './google';
 import { fetchIcs, icsItemsFromParsed, parseIcs } from './ics';
+import { FAMILY_USER_ID } from './db';
 import { addDays, compareYMD, dayRange, formatDayLabel, formatHM, todayYMD, ymdString, type YMD } from './time';
 
 export interface Embed {
@@ -69,9 +70,9 @@ function parseYmd(s: string): YMD {
   return { y, m, d };
 }
 
-/** 予定に［カレンダー名］を付けるか。複数登録している人のサブカレンダー・iCal のみ付ける */
-function needsLabel(member: Member, c: CalendarReg): boolean {
-  return member.calendars.length > 1 && (c.kind === 'ics' || isSubCalendarId(c.source));
+/** 予定に付ける［カレンダー名］。複数登録している人のサブカレンダー・iCal のみ付ける */
+export function calendarLabel(member: Member, c: CalendarReg): string | undefined {
+  return member.calendars.length > 1 && (c.kind === 'ics' || isSubCalendarId(c.source)) ? c.label : undefined;
 }
 
 /** 1人分・1日分の予定（登録カレンダーすべて）をまとめて文章にする */
@@ -90,7 +91,8 @@ function memberDayText(member: Member, results: CalendarResult[], day: YMD, tz: 
       const key = `${it.title}|${it.allDay}|${it.start?.getTime()}|${it.end?.getTime()}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      items.push(needsLabel(member, cal) ? { ...it, calendar: cal.label } : it);
+      const label = calendarLabel(member, cal);
+      items.push(label ? { ...it, calendar: label } : it);
     }
   }
   if (items.length === 0 && warnings.length > 0) return warnings.join('\n');
@@ -157,6 +159,41 @@ function dayEmbeds(title: string, fields: { name: string; value: string }[]): Em
   return embeds;
 }
 
+// ───────────── 関連するおたより（Phase 7） ─────────────
+
+interface RelatedOtayori {
+  event_date: string;
+  event_title: string;
+  kind: string;
+  file_title: string;
+  thread_id: string;
+  drive_file_id: string | null;
+}
+
+/** 指定した日それぞれについて、日付が一致する予定候補を持つおたより（日付順） */
+async function fetchRelatedOtayori(env: Env, days: YMD[]): Promise<Map<string, RelatedOtayori[]>> {
+  const byDate = new Map<string, RelatedOtayori[]>();
+  if (days.length === 0) return byDate;
+  const dates = days.map(ymdString);
+  const { results } = await env.DB.prepare(
+    `SELECT e.event_date, e.title AS event_title, e.kind, f.title AS file_title, f.thread_id, f.drive_file_id
+     FROM otayori_events e JOIN otayori_files f ON f.attachment_id = e.attachment_id
+     WHERE e.event_date IN (${dates.map(() => '?').join(',')}) ORDER BY e.id`,
+  )
+    .bind(...dates)
+    .all<RelatedOtayori>();
+  for (const r of results) byDate.set(r.event_date, [...(byDate.get(r.event_date) ?? []), r]);
+  return byDate;
+}
+
+function relatedField(env: Env, items: RelatedOtayori[]): { name: string; value: string } {
+  const lines = items.slice(0, 10).map((r) => {
+    const drive = r.drive_file_id ? `｜[ドライブ](<https://drive.google.com/file/d/${r.drive_file_id}/view>)` : '';
+    return `・${r.file_title}（${r.kind}）｜[スレッド](<https://discord.com/channels/${env.GUILD_ID}/${r.thread_id}>)${drive}`;
+  });
+  return { name: '📎 関連する資料', value: lines.join('\n').slice(0, MAX_FIELD_VALUE) };
+}
+
 const embedSize = (e: Embed) =>
   (e.title?.length ?? 0) + (e.description?.length ?? 0) + (e.fields ?? []).reduce((n, f) => n + f.name.length + f.value.length, 0);
 
@@ -188,7 +225,10 @@ export async function buildScheduleEmbeds(env: Env, members: Member[], days: YMD
   const tz = env.TIMEZONE;
   const first = days[0];
   const last = days[days.length - 1];
-  const perMember = await Promise.all(members.map((m) => fetchMemberRange(env, m, first, last)));
+  const [perMember, related] = await Promise.all([
+    Promise.all(members.map((m) => fetchMemberRange(env, m, first, last))),
+    fetchRelatedOtayori(env, days),
+  ]);
 
   return days.flatMap((day) => {
     const fields = members.map((m, i) => {
@@ -202,8 +242,10 @@ export async function buildScheduleEmbeds(env: Env, members: Member[], days: YMD
             ? '⚠️ Bot の Google アカウントへのアクセス許可が切れています（管理者は `npm run google-login` を実行してください）'
             : '⚠️ 取得できませんでした';
       }
-      return { name: `👤 ${m.display_name}`, value };
+      return { name: `${m.user_id === FAMILY_USER_ID ? '🏠' : '👤'} ${m.display_name}`, value };
     });
+    const relatedItems = related.get(ymdString(day));
+    if (relatedItems?.length && fields.length > 0) fields.push(relatedField(env, relatedItems));
     return dayEmbeds(dayTitle(env, day, now), fields);
   });
 }

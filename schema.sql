@@ -41,9 +41,23 @@ CREATE TABLE IF NOT EXISTS otayori_files (
   error          TEXT,
   input_tokens   INTEGER,
   output_tokens  INTEGER,
+  announced_message_id TEXT,                     -- #📣-お知らせ に投稿したメッセージの ID（投稿中は 'posting'）
+  announced_by   TEXT,                           -- お知らせに投稿した人の表示名
   created_at     TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at     TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+-- おたより↔カレンダー連携（Phase 7）
+-- おたよりOCRで読み取った日付・予定の候補（1枚のおたよりに複数件あってよい）
+CREATE TABLE IF NOT EXISTS otayori_events (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  attachment_id  TEXT NOT NULL,                  -- otayori_files.attachment_id
+  event_date     TEXT NOT NULL,                  -- YYYY-MM-DD
+  title          TEXT NOT NULL,                  -- 予定の短い見出し
+  kind           TEXT NOT NULL                   -- 実施日 / 提出期限 / 雨天順延日 / その他
+);
+CREATE INDEX IF NOT EXISTS otayori_events_attachment ON otayori_events (attachment_id);
+CREATE INDEX IF NOT EXISTS otayori_events_date ON otayori_events (event_date);
 
 -- 設定値（おたよりOCRを始めた時点など）
 CREATE TABLE IF NOT EXISTS settings (

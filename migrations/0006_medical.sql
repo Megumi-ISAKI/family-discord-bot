@@ -1,5 +1,5 @@
 -- 医療費の領収書（Phase 6）
--- 実行: npx wrangler d1 execute discord-calendar-bot --remote --file=migrations/0006_medical.sql
+-- 実行: npx wrangler d1 execute family-discord-bot --remote --file=migrations/0006_medical.sql
 
 -- フォーラムの投稿（スレッド）ごとに、どこまで確認したか
 CREATE TABLE IF NOT EXISTS medical_threads (

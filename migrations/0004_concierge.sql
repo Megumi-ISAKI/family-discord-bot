@@ -1,5 +1,5 @@
 -- AIコンシェルジュ（Phase 4）
--- 実行: npx wrangler d1 execute discord-calendar-bot --remote --file=migrations/0004_concierge.sql
+-- 実行: npx wrangler d1 execute family-discord-bot --remote --file=migrations/0004_concierge.sql
 
 -- 質問と回答の記録（回数の上限・利用額の計算・続けて質問したときの文脈に使う）
 CREATE TABLE IF NOT EXISTS concierge_log (

@@ -1,5 +1,5 @@
 -- おたよりOCR（Phase 3）
--- 実行: npx wrangler d1 execute discord-calendar-bot --remote --file=migrations/0003_otayori.sql
+-- 実行: npx wrangler d1 execute family-discord-bot --remote --file=migrations/0003_otayori.sql
 
 -- フォーラムの投稿（スレッド）ごとに、どこまで確認したか
 CREATE TABLE IF NOT EXISTS otayori_threads (

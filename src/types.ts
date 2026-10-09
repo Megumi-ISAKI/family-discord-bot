@@ -21,6 +21,8 @@ export interface Env {
   OTAYORI_CHANNEL_ID: string;
   /** 家族アカウントのドライブの保存用フォルダID */
   OTAYORI_DRIVE_FOLDER_ID: string;
+  /** おたよりを紹介する #📣-お知らせ のチャンネルID */
+  ANNOUNCE_CHANNEL_ID: string;
   /** AIコンシェルジュ（Phase 4） */
   CONCIERGE_REASONING_EFFORT: string;
   /** Bot 全体（OCR＋AIコンシェルジュ）の月の利用額の上限（ドル） */

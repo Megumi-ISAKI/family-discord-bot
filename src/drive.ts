@@ -55,6 +55,13 @@ export async function uploadFile(
   return (await put.json()) as { id: string; webViewLink: string };
 }
 
+/** ファイルの中身を取得する */
+export async function downloadFile(env: Env, fileId: string): Promise<{ data: ArrayBuffer; contentType: string }> {
+  const res = await googleFetch(env, `${API}/files/${encodeURIComponent(fileId)}?alt=media`);
+  if (!res.ok) throw new GoogleApiError(res.status, `Drive ${res.status}: ${await res.text()}`);
+  return { data: await res.arrayBuffer(), contentType: res.headers.get('content-type') ?? 'application/octet-stream' };
+}
+
 const SHEET_MIME = 'application/vnd.google-apps.spreadsheet';
 
 /** フォルダの中の、指定した名前のスプレッドシートを探す。なければ作る。作ったときは created = true */

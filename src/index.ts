@@ -1,6 +1,6 @@
 import type { Env } from './types';
 import { EPHEMERAL, InteractionType, ResponseType, json, postWebhook, verifyRequest, type Interaction } from './discord';
-import { autocompleteChoices, handleCommand, handleComponent, isPublicQuestion } from './commands';
+import { announceButtonResponse, autocompleteChoices, handleCommand, handleComponent, handleModal, isPublicQuestion } from './commands';
 import { listMembers } from './db';
 import { buildScheduleMessages } from './schedule';
 import { homePage, privacyPage } from './pages';
@@ -43,9 +43,22 @@ export default {
         ctx.waitUntil(handleCommand(env, interaction));
         // `/質問` の回答はチャンネルの全員に見せる。それ以外のコマンドは本人にだけ表示
         return json({ type: ResponseType.DEFERRED_MESSAGE, data: { flags: isPublicQuestion(interaction) ? 0 : EPHEMERAL } });
-      case InteractionType.MESSAGE_COMPONENT:
+      case InteractionType.MESSAGE_COMPONENT: {
+        // 「📢 お知らせに投稿」ボタンは、コメントの入力フォームをその場で開く
+        const announce = interaction.data?.custom_id?.match(/^otayori-announce:(.+)$/);
+        if (announce) return json(await announceButtonResponse(env, announce[1]));
         ctx.waitUntil(handleComponent(env, interaction));
-        return json({ type: ResponseType.DEFERRED_UPDATE });
+        // おたより返信の「カレンダーに追加」ボタンは公開メッセージ上にあるため、押した人にだけ見える新しいメッセージで応答する
+        const startsFlow = interaction.data?.custom_id?.startsWith('otayori-add:');
+        return json(
+          startsFlow
+            ? { type: ResponseType.DEFERRED_MESSAGE, data: { flags: EPHEMERAL } }
+            : { type: ResponseType.DEFERRED_UPDATE },
+        );
+      }
+      case InteractionType.MODAL_SUBMIT:
+        ctx.waitUntil(handleModal(env, interaction));
+        return json({ type: ResponseType.DEFERRED_MESSAGE, data: { flags: EPHEMERAL } });
       case InteractionType.AUTOCOMPLETE:
         return json({ type: ResponseType.AUTOCOMPLETE_RESULT, data: { choices: await autocompleteChoices(env, interaction) } });
     }

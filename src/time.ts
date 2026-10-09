@@ -44,6 +44,12 @@ export function ymdString(ymd: YMD): string {
   return `${ymd.y}-${pad(ymd.m)}-${pad(ymd.d)}`;
 }
 
+/** "YYYY-MM-DD" を YMD にする（ymdString の逆） */
+export function ymdFromString(s: string): YMD {
+  const [y, m, d] = s.split('-').map(Number);
+  return { y, m, d };
+}
+
 export function localDateTimeString(ymd: YMD, hm: HM): string {
   return `${ymdString(ymd)}T${pad(hm.h)}:${pad(hm.m)}:00`;
 }

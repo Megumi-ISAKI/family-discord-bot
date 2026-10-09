@@ -66,6 +66,8 @@ export interface CalendarInfo {
   id: string;
   summary: string;
   accessRole: string;
+  /** 家族アカウント自身のメインカレンダー */
+  primary?: boolean;
 }
 
 interface CalendarListEntry {
@@ -80,6 +82,7 @@ const toInfo = (e: CalendarListEntry): CalendarInfo => ({
   id: e.id,
   summary: e.summaryOverride || e.summary || e.id,
   accessRole: e.accessRole,
+  primary: e.primary,
 });
 
 /**
@@ -95,11 +98,7 @@ export async function subscribeCalendar(env: Env, calendarId: string): Promise<C
   return toInfo(await gapi<CalendarListEntry>(env, `/users/me/calendarList/${cal(calendarId)}`));
 }
 
-/**
- * 家族アカウントのカレンダー一覧のうち、家族から共有されたもの（登録の候補）を返す。
- * 家族アカウント自身のメインカレンダーと、祝日・誕生日などの購読カレンダーは除く。
- */
-export async function listSharedCalendars(env: Env): Promise<CalendarInfo[]> {
+async function listCalendarEntries(env: Env): Promise<CalendarListEntry[]> {
   const entries: CalendarListEntry[] = [];
   let pageToken: string | undefined;
   do {
@@ -109,16 +108,36 @@ export async function listSharedCalendars(env: Env): Promise<CalendarInfo[]> {
     entries.push(...(res.items ?? []));
     pageToken = res.nextPageToken;
   } while (pageToken);
-
-  return entries
-    .filter((e) => !e.primary && !e.id.endsWith('.v.calendar.google.com'))
-    .map(toInfo)
-    .sort((a, b) => a.summary.localeCompare(b.summary, 'ja'));
+  return entries;
 }
 
-/** Google のサブカレンダー（自分で作ったカレンダー）かどうか。メインカレンダーの ID はメールアドレス */
+const byName = (a: CalendarInfo, b: CalendarInfo) => a.summary.localeCompare(b.summary, 'ja');
+
+/**
+ * 家族アカウントのカレンダー一覧のうち、家族から共有されたもの（登録の候補）を返す。
+ * 家族アカウント自身のメインカレンダーと、祝日・誕生日などの購読カレンダーは除く。
+ */
+export async function listSharedCalendars(env: Env): Promise<CalendarInfo[]> {
+  return (await listCalendarEntries(env))
+    .filter((e) => !e.primary && !e.id.endsWith('.v.calendar.google.com'))
+    .map(toInfo)
+    .sort(byName);
+}
+
+/**
+ * 家族アカウントのカレンダー一覧すべて（`/家族カレンダー設定` の候補）。
+ * メインカレンダー・自分で作ったカレンダー・祝日などの購読カレンダーを含む。メインを先頭にする。
+ */
+export async function listBotCalendars(env: Env): Promise<CalendarInfo[]> {
+  return (await listCalendarEntries(env)).map(toInfo).sort((a, b) => Number(!!b.primary) - Number(!!a.primary) || byName(a, b));
+}
+
+/**
+ * メインカレンダー以外（自分で作ったカレンダー、祝日などの購読カレンダー）かどうか。
+ * メインカレンダーの ID はメールアドレス、それ以外は 〜.calendar.google.com で終わる
+ */
 export function isSubCalendarId(id: string): boolean {
-  return id.endsWith('@group.calendar.google.com');
+  return id.endsWith('.calendar.google.com');
 }
 
 interface GEvent {
@@ -194,6 +213,7 @@ async function freeBusyItems(env: Env, calendarId: string, start: Date, end: Dat
 export interface NewEvent {
   summary: string;
   location?: string;
+  description?: string;
   start: { date: string } | { dateTime: string; timeZone: string };
   end: { date: string } | { dateTime: string; timeZone: string };
 }

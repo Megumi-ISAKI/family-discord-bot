@@ -6,7 +6,7 @@
 //  4) 投稿に返信し、「転記済み」タグを付ける
 
 import type { Env } from './types';
-import { botApi, type DiscordAttachment, type DiscordMessage, type DiscordThread } from './discord';
+import { botApi, downloadAttachment, type DiscordAttachment, type DiscordMessage, type DiscordThread } from './discord';
 import { ensureFolder, ensureSpreadsheet, uniqueName, uploadFile } from './drive';
 import { GoogleApiError, GoogleAuthError } from './google';
 import { MEDICAL_CATEGORIES, extractMedical, type MedicalInfo } from './openai';
@@ -115,29 +115,62 @@ async function medicalSheet(env: Env, year: number): Promise<SheetInfo> {
   }
 
   const sheet = await openSheet(env, id, MEDICAL_COLUMNS, medicalFormat);
-  if (created) await writeSummary(env, sheet, year);
+  // 古い式（行の追加でずれる範囲）の集計タブも、一度だけ書き直す
+  const summaryKey = `medical_summary_${year}`;
+  const summaryVersion = (await env.DB.prepare('SELECT value FROM settings WHERE key = ?').bind(summaryKey).first<{ value: string }>())?.value;
+  if (created || summaryVersion !== SUMMARY_VERSION) {
+    await writeSummary(env, sheet, year);
+    await env.DB.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').bind(summaryKey, SUMMARY_VERSION).run();
+  }
   openedSheets.set(year, sheet);
   return sheet;
+}
+
+/** 集計タブの式を変えたら上げる（既存のシートも次に開いたときに書き直す） */
+const SUMMARY_VERSION = '3';
+
+/** 集計タブの式が古い年のシートを書き直す（その年の領収書が届くのを待たずに直すため） */
+async function refreshSummaries(env: Env) {
+  const { results } = await env.DB.prepare(
+    `SELECT CAST(substr(s.key, 15) AS INTEGER) AS year FROM settings s
+       LEFT JOIN settings v ON v.key = 'medical_summary_' || substr(s.key, 15)
+     WHERE s.key LIKE 'medical_sheet_%' AND (v.value IS NULL OR v.value <> ?)`,
+  )
+    .bind(SUMMARY_VERSION)
+    .all<{ year: number }>();
+  for (const { year } of results) {
+    try {
+      await medicalSheet(env, year);
+    } catch (e) {
+      console.error('medical summary refresh failed', year, e);
+    }
+  }
 }
 
 /** 「集計」タブ：合計・差引・控除の目安・人ごとの合計 */
 async function writeSummary(env: Env, sheet: SheetInfo, year: number) {
   const col = (name: string) => colLetter(sheet.columns.get(name)!);
   const t = `'${sheet.tab}'`;
-  const [who, paid, covered] = [col('医療を受けた人'), col('支払った医療費の金額'), col('左のうち、補填される金額')];
+  const c = (name: string) => `${t}!$${col(name)}:$${col(name)}`;
+  const [who, payee, paid, covered] = [c('医療を受けた人'), c('病院・薬局などの支払先の名称'), c('支払った医療費の金額'), c('左のうち、補填される金額')];
+  // 行は「医療費」タブの表の下に挿入されるため、G2:G のような範囲は行が増えるたびに開始行がずれて
+  // 追加した行が集計から外れてしまう。列全体（G:G）なら挿入でずれない（見出しは SUM が無視し、人ごとの表では ROW()>1 で外す）
+  // 人ごとの表は、人・支払先の組ごとに合計する。QUERY は空の列（補填額）を文字の列とみなして sum できず、
+  // SUMIFS は ARRAYFORMULA でも複数行の条件を展開しないため、MAP で1行ずつ計算する
+  const sumBy = (target: string) => `MAP(CHOOSECOLS(k, 1), CHOOSECOLS(k, 2), LAMBDA(p, b, SUMIFS(${target}, ${who}, p, ${payee}, b)))`;
+  const byPerson =
+    `=LET(k, SORT(UNIQUE(FILTER({${who}, ${payee}}, ${who}<>"", ROW(${who})>1)), 1, TRUE, 2, TRUE), g, ${sumBy(paid)}, h, ${sumBy(covered)}, ` +
+    `VSTACK({"医療を受けた人", "支払先（医療機関）", "合計額", "補填額", "医療費控除対象の合計額"}, HSTACK(k, g, h, MAP(g, h, LAMBDA(x, y, x - y)))))`;
   const values = [
     [`${year}年 医療費の集計`, ''],
-    ['支払った医療費の合計', `=SUM(${t}!${paid}2:${paid})`],
-    ['補填される金額の合計', `=SUM(${t}!${covered}2:${covered})`],
+    ['支払った医療費の合計', `=SUM(${paid})`],
+    ['補填される金額の合計', `=SUM(${covered})`],
     ['差引（支払額 − 補填額）', '=B2-B3'],
     ['医療費控除の目安（差引 − 10万円）', '=MAX(0,B4-100000)'],
     ['※総所得金額等が200万円未満の人は、10万円ではなく総所得金額等の5%を差し引きます。控除の上限は200万円です。', ''],
     ['', ''],
     ['人ごとの合計', ''],
-    [
-      `=QUERY(${t}!${who}2:${covered}, "select ${who}, sum(${paid}), sum(${covered}) where ${who} is not null group by ${who} label ${who} '医療を受けた人', sum(${paid}) '支払額', sum(${covered}) '補填額'", 0)`,
-      '',
-    ],
+    [byPerson],
   ];
   await sheetsJson(env, `https://sheets.googleapis.com/v4/spreadsheets/${sheet.id}/values/${range('集計', 'A1')}?valueInputOption=USER_ENTERED`, {
     method: 'PUT',
@@ -155,7 +188,8 @@ async function writeSummary(env: Env, sheet: SheetInfo, year: number) {
     body: JSON.stringify({
       requests: [
         { repeatCell: { range: { sheetId: gid, startRowIndex: 1, endRowIndex: 5, startColumnIndex: 1, endColumnIndex: 2 }, cell: yen, fields: 'userEnteredFormat.numberFormat' } },
-        { repeatCell: { range: { sheetId: gid, startRowIndex: 9, startColumnIndex: 1, endColumnIndex: 3 }, cell: yen, fields: 'userEnteredFormat.numberFormat' } },
+        { repeatCell: { range: { sheetId: gid, startRowIndex: 9, startColumnIndex: 2, endColumnIndex: 5 }, cell: yen, fields: 'userEnteredFormat.numberFormat' } },
+        { repeatCell: { range: { sheetId: gid, startRowIndex: 8, endRowIndex: 9 }, cell: { userEnteredFormat: { textFormat: { bold: true } } }, fields: 'userEnteredFormat.textFormat.bold' } },
         { repeatCell: { range: { sheetId: gid, startRowIndex: 0, endRowIndex: 1 }, cell: { userEnteredFormat: { textFormat: { bold: true } } }, fields: 'userEnteredFormat.textFormat.bold' } },
         { updateDimensionProperties: { range: { sheetId: gid, dimension: 'COLUMNS', startIndex: 0, endIndex: 1 }, properties: { pixelSize: 280 }, fields: 'pixelSize' } },
       ],
@@ -167,6 +201,7 @@ async function writeSummary(env: Env, sheet: SheetInfo, year: number) {
 
 export async function pollMedical(env: Env): Promise<void> {
   openedSheets.clear();
+  await refreshSummaries(env);
   const token = env.DISCORD_BOT_TOKEN;
   const [forum, active, archived] = await Promise.all([
     botApi<{ available_tags?: { id: string; name: string }[] }>(token, `/channels/${env.MEDICAL_CHANNEL_ID}`),
@@ -300,11 +335,9 @@ async function processReceipt(
   await env.DB.prepare("UPDATE medical_receipts SET attempts = ?, status = 'processing', updated_at = datetime('now') WHERE receipt_id = ?").bind(attempts, row.receipt_id).run();
 
   try {
-    const data = att ? await (async () => {
-      const res = await fetch(att.url);
-      if (!res.ok) throw new Error(`添付ファイルの取得に失敗 (${res.status})`);
-      return res.arrayBuffer();
-    })() : null;
+    // 大きな画像は縮小した JPEG になる（読み取り・保存ともにこちらを使う）
+    const file = att ? await downloadAttachment(att, type!) : null;
+    const data = file?.data ?? null;
 
     // 1. 読み取り（済んでいれば省略）
     let info: Pick<MedicalInfo, 'patient' | 'payee' | 'category' | 'amount' | 'paidDate' | 'notes' | 'text'>;
@@ -316,7 +349,7 @@ async function processReceipt(
         body: msg.content ?? '',
         family,
         tagged,
-        file: att && data ? { data, contentType: type!, filename: att.filename } : undefined,
+        file: att && data ? { data, contentType: file!.contentType, filename: att.filename } : undefined,
       });
       // タグが1人だけなら、その人を「医療を受けた人」にする
       if (tagged.length === 1) r.patient = tagged[0];
@@ -349,8 +382,8 @@ async function processReceipt(
     if (att && data && !driveId) {
       const folderId = await ensureFolder(env, env.MEDICAL_FOLDER_ID, `${year}年`);
       const base = [yyyymmdd(paid), safeTitle(info.payee || '医療費'), info.patient ? safeTitle(info.patient) : ''].filter(Boolean).join('_');
-      driveName = await uniqueName(env, folderId, base, EXT_BY_TYPE[type!]);
-      const uploaded = await uploadFile(env, { folderId, name: driveName, mimeType: type!, description: (info.text || '').slice(0, MAX_DESCRIPTION), data });
+      driveName = await uniqueName(env, folderId, base, EXT_BY_TYPE[file!.contentType]);
+      const uploaded = await uploadFile(env, { folderId, name: driveName, mimeType: file!.contentType, description: (info.text || '').slice(0, MAX_DESCRIPTION), data });
       driveId = uploaded.id;
       await env.DB.prepare("UPDATE medical_receipts SET drive_file_id = ?, drive_name = ?, updated_at = datetime('now') WHERE receipt_id = ?").bind(driveId, driveName, row.receipt_id).run();
     }

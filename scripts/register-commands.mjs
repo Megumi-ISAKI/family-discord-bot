@@ -32,6 +32,13 @@ const commands = [
     description: '自分のカレンダー登録を解除します',
   },
   {
+    name: '家族カレンダー設定',
+    description: '家族アカウント（Bot）自身のカレンダーのうち、表示するものを選びます',
+    options: [
+      { type: STRING, name: '表示名', description: '予定の一覧での名前（省略で「家族共有」、または前回の名前）', required: false, max_length: 50 },
+    ],
+  },
+  {
     name: '今日の予定',
     description: '登録メンバーの予定を表示します（自分にだけ表示）',
     options: [

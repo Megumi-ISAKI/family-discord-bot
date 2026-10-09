@@ -1,5 +1,5 @@
 -- 1人1カレンダー（members に source を持つ形）から、複数カレンダー（calendars テーブル）へ移行する
--- 実行: npx wrangler d1 execute discord-calendar-bot --remote --file=migrations/0002_multi_calendar.sql
+-- 実行: npx wrangler d1 execute family-discord-bot --remote --file=migrations/0002_multi_calendar.sql
 
 CREATE TABLE calendars (
   id           INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -2,8 +2,9 @@
 // `/質問` で聞かれたことに、家族のカレンダーと保存済みのおたよりをもとに OpenAI が答える。
 
 import type { Env, Member } from './types';
-import { listMembers } from './db';
-import { isSubCalendarId, listGoogleItemsBetween, type RangeItem } from './google';
+import { FAMILY_USER_ID, listMembers } from './db';
+import { listGoogleItemsBetween, type RangeItem } from './google';
+import { calendarLabel } from './schedule';
 import { fetchIcs, icsItemsFromParsed, parseIcs } from './ics';
 import { addDays, dayRange, formatDayLabel, formatHM, todayYMD, ymdString, type YMD } from './time';
 
@@ -82,7 +83,7 @@ async function memberCalendarText(env: Env, member: Member, today: YMD): Promise
 
   await Promise.all(
     member.calendars.map(async (c) => {
-      const label = member.calendars.length > 1 && (c.kind === 'ics' || isSubCalendarId(c.source)) ? c.label : undefined;
+      const label = calendarLabel(member, c);
       try {
         if (c.kind === 'google') {
           for (const it of await listGoogleItemsBetween(env, c.source, start, end, tz)) lines.push(rangeLine({ ...it, calendar: label }, tz));
@@ -184,7 +185,7 @@ function instructions(today: YMD, nowHM: string, asker: { id: string; name: stri
     const d = addDays(today, i);
     return `${ymdString(d)} = ${formatDayLabel(d)}${i === 0 ? '（今日）' : i === 1 ? '（明日）' : ''}`;
   }).join('\n');
-  const memberList = members.length ? members.map((m) => `- ID「${m.user_id}」：${m.display_name}`).join('\n') : '（なし）';
+  const memberList = members.length ? members.map((m) => `- ID「${m.user_id}」：${m.display_name}${m.user_id === FAMILY_USER_ID ? '（人ではなく、家族全体で共有しているカレンダー）' : ''}`).join('\n') : '（なし）';
 
   return `あなたは、ある家族の Discord サーバーで働く「AIコンシェルジュ」です。家族からの質問に、日本語でやさしく、簡潔に答えます。
 
@@ -289,7 +290,7 @@ async function searchCalendarOnce(
   await Promise.all(
     who.flatMap((m) =>
       m.calendars.map(async (c) => {
-        const label = m.calendars.length > 1 && (c.kind === 'ics' || isSubCalendarId(c.source)) ? c.label : undefined;
+        const label = calendarLabel(m, c);
         try {
           let items: RangeItem[];
           if (c.kind === 'google') {

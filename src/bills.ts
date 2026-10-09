@@ -4,7 +4,7 @@
 //  2) 「支払済み」を Discord のタグとシートの「状態」列のあいだで同期する（変えたほうに合わせる）
 
 import type { Env } from './types';
-import { botApi, type DiscordMessage, type DiscordThread } from './discord';
+import { botApi, downloadAttachment, type DiscordMessage, type DiscordThread } from './discord';
 import { GoogleApiError, GoogleAuthError } from './google';
 import { extractBill } from './openai';
 import { supportedType } from './otayori';
@@ -163,9 +163,8 @@ async function processBill(env: Env, sheet: SheetInfo, rows: Map<string, SheetBi
       const skippedFiles = msg.attachments.length - attachments.length;
       const files = await Promise.all(
         attachments.map(async (a) => {
-          const res = await fetch(a.url);
-          if (!res.ok) throw new Error(`添付ファイルの取得に失敗 (${res.status})`);
-          return { data: await res.arrayBuffer(), contentType: supportedType(a)!, filename: a.filename };
+          const { data, contentType } = await downloadAttachment(a, supportedType(a)!);
+          return { data, contentType, filename: a.filename };
         }),
       );
       const info = await extractBill(env, { title: thread.name ?? '', body: msg.content ?? '', files, today: ymdString(todayYMD(env.TIMEZONE)) });

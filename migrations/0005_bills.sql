@@ -1,5 +1,5 @@
 -- 請求書・支払い管理（Phase 5）
--- 実行: npx wrangler d1 execute discord-calendar-bot --remote --file=migrations/0005_bills.sql
+-- 実行: npx wrangler d1 execute family-discord-bot --remote --file=migrations/0005_bills.sql
 
 -- 💸-請求書・支払い の投稿（スレッド）1件＝請求1件
 CREATE TABLE IF NOT EXISTS bills (

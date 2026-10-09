@@ -2,6 +2,13 @@
 
 import type { CalendarReg, Env, Member } from './types';
 
+/**
+ * 家族アカウント（Bot）自身のカレンダーを登録するときの user_id。
+ * Discord のユーザーID（数字）とは重ならない。`/家族カレンダー設定` で表示するカレンダーを選ぶ
+ */
+export const FAMILY_USER_ID = 'family';
+export const FAMILY_DEFAULT_NAME = '家族共有';
+
 export async function getMemberCalendars(env: Env, userId: string): Promise<CalendarReg[]> {
   const { results } = await env.DB.prepare('SELECT * FROM calendars WHERE user_id = ? ORDER BY id').bind(userId).all<CalendarReg>();
   return results;
@@ -18,7 +25,13 @@ export async function listMembers(env: Env): Promise<Member[]> {
   }
   return (members.results as unknown as { user_id: string; display_name: string }[])
     .map((m) => ({ ...m, calendars: byUser.get(m.user_id) ?? [] }))
-    .filter((m) => m.calendars.length > 0);
+    .filter((m) => m.calendars.length > 0)
+    .sort((a, b) => Number(a.user_id === FAMILY_USER_ID) - Number(b.user_id === FAMILY_USER_ID)); // 家族アカウントは最後
+}
+
+export async function getMemberName(env: Env, userId: string): Promise<string | null> {
+  const row = await env.DB.prepare('SELECT display_name FROM members WHERE user_id = ?').bind(userId).first<{ display_name: string }>();
+  return row?.display_name ?? null;
 }
 
 /** 登録済みカレンダー → 登録したユーザー */

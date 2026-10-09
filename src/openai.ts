@@ -3,32 +3,64 @@
 import { Buffer } from 'node:buffer';
 import type { Env } from './types';
 
+export const OTAYORI_EVENT_KINDS = ['実施日', '提出期限', '雨天順延日', 'その他'] as const;
+
+export interface OtayoriEventCandidate {
+  date: string;
+  title: string;
+  kind: (typeof OTAYORI_EVENT_KINDS)[number];
+}
+
 export interface OcrResult {
   title: string;
   text: string;
+  events: OtayoriEventCandidate[];
   inputTokens: number;
   outputTokens: number;
 }
 
-const PROMPT = `これは学校・園・習い事などから配られたお知らせ（おたより）です。
-次の2つを日本語で返してください。
+function otayoriPrompt(today: string): string {
+  return `これは学校・園・習い事などから配られたお知らせ（おたより）です。今日は ${today} です。
+次の3つを日本語で返してください。
 
 - text：書かれている文字をすべて、正確に書き起こしたもの。見出し・日付・時刻・持ち物・金額・締め切りは特に正確に。表や箇条書きは、読みやすい形のテキストに整える。手書きや読めない部分は［判読不能］と書く。文字がない場合は空にする。
-- title：内容がひと目でわかる短い題名（20文字以内。例：遠足のお知らせ、10月の給食献立、保護者会の案内）。学校名や「お知らせ」だけの題名は避け、何のお知らせかがわかるようにする。`;
+- title：内容がひと目でわかる短い題名（20文字以内。例：遠足のお知らせ、10月の給食献立、保護者会の案内）。学校名や「お知らせ」だけの題名は避け、何のお知らせかがわかるようにする。
+- events：おたよりに書かれている日付・予定の候補を、すべて配列で。日付が読み取れなければ空配列にする。複数の日付（実施日・提出期限・雨天順延日など）があれば、それぞれ別の候補として出す。それぞれについて
+  - date：日付（YYYY-MM-DD）。年が書かれていなければ、今日以降で一番近い日付として補う
+  - title：予定の短い見出し（20文字以内。例：運動会、遠足、提出締切）
+  - kind：種類。${OTAYORI_EVENT_KINDS.join('／')} から選ぶ`;
+}
 
 const SCHEMA = {
   type: 'object',
   properties: {
     title: { type: 'string' },
     text: { type: 'string' },
+    events: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          date: { type: 'string' },
+          title: { type: 'string' },
+          kind: { type: 'string', enum: [...OTAYORI_EVENT_KINDS] },
+        },
+        required: ['date', 'title', 'kind'],
+        additionalProperties: false,
+      },
+    },
   },
-  required: ['title', 'text'],
+  required: ['title', 'text', 'events'],
   additionalProperties: false,
 };
 
 export class OpenAiError extends Error {}
 
-export async function ocrOtayori(env: Env, file: { data: ArrayBuffer; contentType: string; filename: string }): Promise<OcrResult> {
+export async function ocrOtayori(
+  env: Env,
+  file: { data: ArrayBuffer; contentType: string; filename: string },
+  today: string,
+): Promise<OcrResult> {
   const b64 = Buffer.from(file.data).toString('base64');
   const media =
     file.contentType === 'application/pdf'
@@ -37,7 +69,7 @@ export async function ocrOtayori(env: Env, file: { data: ArrayBuffer; contentTyp
 
   const body: Record<string, unknown> = {
     model: env.OPENAI_MODEL,
-    input: [{ role: 'user', content: [{ type: 'input_text', text: PROMPT }, media] }],
+    input: [{ role: 'user', content: [{ type: 'input_text', text: otayoriPrompt(today) }, media] }],
     text: { format: { type: 'json_schema', name: 'otayori', strict: true, schema: SCHEMA } },
     max_output_tokens: 16000,
     store: false,
@@ -61,10 +93,14 @@ export async function ocrOtayori(env: Env, file: { data: ArrayBuffer; contentTyp
 
   const out = json.output?.filter((o) => o.type === 'message').flatMap((o) => o.content ?? []).find((c) => c.type === 'output_text');
   if (!out?.text) throw new OpenAiError('OpenAI の応答に本文がありません');
-  const parsed = JSON.parse(out.text) as { title: string; text: string };
+  const parsed = JSON.parse(out.text) as { title: string; text: string; events: OtayoriEventCandidate[] };
+  const events = (parsed.events ?? [])
+    .filter((e) => /^\d{4}-\d{2}-\d{2}$/.test(e.date) && e.title?.trim())
+    .map((e) => ({ date: e.date, title: e.title.trim().slice(0, 40), kind: e.kind }));
   return {
     title: parsed.title.trim(),
     text: parsed.text.trim(),
+    events,
     inputTokens: json.usage?.input_tokens ?? 0,
     outputTokens: json.usage?.output_tokens ?? 0,
   };
@@ -190,6 +226,34 @@ export interface MedicalInfo {
   outputTokens: number;
 }
 
+const PAID_ERAS = ['令和', '平成', '西暦', '年なし', '不明'] as const;
+
+interface PaidDateParts {
+  era: (typeof PAID_ERAS)[number];
+  year: number | null;
+  month: number | null;
+  day: number | null;
+}
+
+/** 領収書の表記どおりの年月日（和暦・西暦2桁・年なし）を "YYYY-MM-DD" にする。読めなければ空 */
+export function resolvePaidDate(p: PaidDateParts, today: string): string {
+  const [ty, tm, td] = today.split('-').map(Number);
+  const { month: m, day: d } = p;
+  if (p.era === '不明' || !m || !d || m < 1 || m > 12) return '';
+  let y: number;
+  if (p.era === '年なし') {
+    // 今日以前で一番近い日付
+    y = m * 100 + d > tm * 100 + td ? ty - 1 : ty;
+  } else {
+    if (!p.year || p.year < 1) return '';
+    if (p.era === '令和') y = 2018 + p.year;
+    else if (p.era === '平成') y = 1988 + p.year;
+    else y = p.year < 100 ? 2000 + p.year : p.year;
+  }
+  if (d > new Date(Date.UTC(y, m, 0)).getUTCDate()) return '';
+  return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+}
+
 const MEDICAL_SCHEMA = {
   type: 'object',
   properties: {
@@ -197,7 +261,18 @@ const MEDICAL_SCHEMA = {
     payee: { type: 'string' },
     category: { type: 'string', enum: [...MEDICAL_CATEGORIES] },
     amount: { type: ['integer', 'null'] },
-    paid_date: { type: 'string' },
+    // 和暦の換算はモデルに任せず、書かれている表記のまま受け取ってコードで西暦にする
+    paid_date: {
+      type: 'object',
+      properties: {
+        era: { type: 'string', enum: [...PAID_ERAS] },
+        year: { type: ['integer', 'null'] },
+        month: { type: ['integer', 'null'] },
+        day: { type: ['integer', 'null'] },
+      },
+      required: ['era', 'year', 'month', 'day'],
+      additionalProperties: false,
+    },
     notes: { type: 'string' },
     text: { type: 'string' },
   },
@@ -222,7 +297,10 @@ ${p.body || '（なし）'}
 - payee：病院・薬局などの支払先の名称（例：〇〇クリニック、〇〇薬局）
 - category：医療費の区分。${MEDICAL_CATEGORIES.join('／')} から選ぶ（病院・歯科・調剤薬局の処方 → 診療・治療、ドラッグストアでの市販薬の購入 → 医薬品購入）
 - amount：支払った金額（円、整数。窓口で実際に払った自己負担額・領収金額）。ドラッグストアのレシートで医薬品以外（日用品・食品など）が混ざっている場合は、医薬品の分だけの合計にし、notes にその旨を書く。不明なら null
-- paid_date：支払った日（YYYY-MM-DD）。年が書かれていなければ、今日以前で一番近い日付として補う。不明なら空
+- paid_date：支払った日（領収日・発行日。なければ診療日）。西暦への換算はせず、書かれている表記のまま分けて取り出す
+  - era：年の書き方。「令和」「R」「令」で始まる年（例：令和7年、R7.3.10、Ｒ０７年、令7）→ 令和。「平成」「H」→ 平成。2025年・2025/03/10・'25 など → 西暦。年が書かれていなければ 年なし。日付が読み取れなければ 不明
+  - year：書かれている年の数字そのまま（令和7年 → 7、令和元年 → 1、R07 → 7、2025年 → 2025、'25 → 25）。年なし・不明なら null
+  - month、day：月と日の数字。不明なら null
 - notes：注意点（医薬品以外を除いた、判読しにくい箇所がある、など）。なければ空
 - text：${p.hasFile ? '領収書に書かれている文字の全文の書き起こし' : '空'}`;
 }
@@ -265,14 +343,17 @@ export async function extractMedical(
   if (json.status !== 'completed') throw new OpenAiError(`OpenAI の応答が途中で止まりました（${json.incomplete_details?.reason ?? json.status}）`);
   const out = json.output?.filter((o) => o.type === 'message').flatMap((o) => o.content ?? []).find((c) => c.type === 'output_text');
   if (!out?.text) throw new OpenAiError('OpenAI の応答に本文がありません');
-  const r = JSON.parse(out.text) as { patient: string; payee: string; category: MedicalInfo['category']; amount: number | null; paid_date: string; notes: string; text: string };
+  const r = JSON.parse(out.text) as { patient: string; payee: string; category: MedicalInfo['category']; amount: number | null; paid_date: PaidDateParts; notes: string; text: string };
+  const paidDate = resolvePaidDate(r.paid_date, p.today);
+  const notes = [r.notes.trim()];
+  if (paidDate > p.today) notes.push('支払日が今日より後の日付になっています。領収書の日付を確認してください');
   return {
     patient: r.patient.trim(),
     payee: r.payee.trim(),
     category: r.category,
     amount: typeof r.amount === 'number' && r.amount > 0 ? Math.round(r.amount) : null,
-    paidDate: /^\d{4}-\d{2}-\d{2}$/.test(r.paid_date) ? r.paid_date : '',
-    notes: r.notes.trim(),
+    paidDate,
+    notes: notes.filter(Boolean).join('／'),
     text: r.text.trim(),
     inputTokens: json.usage?.input_tokens ?? 0,
     outputTokens: json.usage?.output_tokens ?? 0,
