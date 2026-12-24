@@ -15,7 +15,7 @@ export interface Env {
   DISCORD_BOT_TOKEN: string;
   OPENAI_API_KEY: string;
   OPENAI_MODEL: string;
-  /** 推論の量（minimal / low など）。空ならモデルの既定 */
+  /** 推論の量（none / low など。対応する値はモデルによる）。空ならモデルの既定 */
   OPENAI_REASONING_EFFORT: string;
   /** 📮-おたより等提出（フォーラム）のチャンネルID */
   OTAYORI_CHANNEL_ID: string;

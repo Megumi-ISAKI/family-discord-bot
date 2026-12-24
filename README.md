@@ -233,6 +233,20 @@ npm run register-commands
 - **投稿時刻を変える**：`wrangler.toml` の `crons` を変えて `npm run deploy` します。時刻は UTC で指定します
 - **「アクセス許可が切れています」と出る**：`npm run google-login` をもう一度実行します
 - **動作ログを見る**：`npx wrangler tail`
+- **読み取りがすべて失敗する・`/質問` が動かない（2026年12月11日以降）**：以前の設定で使っていた OpenAI の `gpt-5-mini` が提供終了になったためです。`wrangler.toml` を次のとおりに変えて `npm run deploy` します（新しいモデルは推論の量 `minimal` に対応していないため、モデル名と一緒に変えてください）
+
+  ```toml
+  OPENAI_MODEL = "gpt-6-luna"
+  OPENAI_REASONING_EFFORT = "none"
+  OPENAI_PRICE_INPUT_PER_M = "0.10"
+  OPENAI_PRICE_OUTPUT_PER_M = "0.50"
+  ```
+
+  3回失敗して止まったおたよりは、もう一度投稿するか、次のコマンドで失敗回数を戻すと自動で読み直します
+
+  ```bash
+  npx wrangler d1 execute family-discord-bot --remote --command="UPDATE otayori_files SET attempts = 0 WHERE status = 'error' AND error LIKE '%gpt-5-mini%'"
+  ```
 
 ## データベースの更新（すでに運用中の場合）
 

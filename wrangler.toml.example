@@ -13,14 +13,14 @@ OTAYORI_CHANNEL_ID = "YOUR_OTAYORI_FORUM_CHANNEL_ID"
 OTAYORI_DRIVE_FOLDER_ID = "YOUR_DRIVE_FOLDER_ID"
 # おたよりの返信の「📢 お知らせに投稿」ボタンで投稿するテキストチャンネル（例：#📣-お知らせ）のID
 ANNOUNCE_CHANNEL_ID = "YOUR_ANNOUNCE_CHANNEL_ID"
-OPENAI_MODEL = "gpt-5-mini"
-OPENAI_REASONING_EFFORT = "minimal"
+OPENAI_MODEL = "gpt-6-luna"
+OPENAI_REASONING_EFFORT = "none"
 # AIコンシェルジュ（Phase 4）
 CONCIERGE_REASONING_EFFORT = "low"
 CONCIERGE_MONTHLY_BUDGET_USD = "10"
-# 利用額の計算用（gpt-5-mini の料金。モデルや料金が変わったら更新する）
-OPENAI_PRICE_INPUT_PER_M = "0.25"
-OPENAI_PRICE_OUTPUT_PER_M = "2.00"
+# 利用額の計算用（gpt-6-luna の料金。モデルや料金が変わったら更新する）
+OPENAI_PRICE_INPUT_PER_M = "0.10"
+OPENAI_PRICE_OUTPUT_PER_M = "0.50"
 # 請求書・支払い管理（Phase 5）
 BILLS_CHANNEL_ID = "YOUR_BILLS_FORUM_CHANNEL_ID"
 # 転記先のスプレッドシートの ID（URL の /d/ と /edit の間）。家族アカウントが編集できるシートを指定する
