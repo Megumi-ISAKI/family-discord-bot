@@ -50,6 +50,21 @@ async function countTodayByUser(env: Env, userId: string): Promise<number> {
   return row?.n ?? 0;
 }
 
+// ───────────── 記録の消去 ─────────────
+
+/** 質問と回答の本文を残す日数。朝晩の予定投稿のたびに消すので、30日を超える前に必ず消える */
+const LOG_TEXT_DAYS = 29;
+
+/** 古い質問と回答の本文を空にする。行とトークン数は、月の利用額の計算に使うので残す。消した件数を返す */
+export async function purgeConciergeLog(env: Env): Promise<number> {
+  const { meta } = await env.DB.prepare(
+    "UPDATE concierge_log SET question = '', answer = '' WHERE created_at <= datetime('now', ?) AND (question <> '' OR answer <> '')",
+  )
+    .bind(`-${LOG_TEXT_DAYS} days`)
+    .run();
+  return meta.changes;
+}
+
 // ───────────── 回答の材料 ─────────────
 
 function rangeLine(it: RangeItem, tz: string): { sortKey: string; text: string } {

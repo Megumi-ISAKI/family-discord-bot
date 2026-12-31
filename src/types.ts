@@ -1,6 +1,8 @@
 export interface Env {
   DB: D1Database;
   TIMEZONE: string;
+  /** 'off' にすると、予定の自動投稿だけを止める（/質問 の古い記録の消去は続ける） */
+  DAILY_POST?: string;
   GUILD_ID: string;
   DISCORD_APPLICATION_ID: string;
   DISCORD_PUBLIC_KEY: string;

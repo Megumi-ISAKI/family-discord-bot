@@ -4,17 +4,58 @@ import { announceButtonResponse, autocompleteChoices, handleCommand, handleCompo
 import { listMembers } from './db';
 import { buildScheduleMessages } from './schedule';
 import { homePage, privacyPage } from './pages';
+import { purgeConciergeLog } from './concierge';
 import { pollOtayori } from './otayori';
 import { pollBills } from './bills';
 import { pollMedical } from './medical';
 import { scheduledTargetDay } from './time';
 
-/** おたよりOCRの確認間隔（wrangler.toml の crons と同じ文字列にする） */
-const OTAYORI_CRON = '*/5 * * * *';
-/** 請求書・支払い管理の確認間隔（おたよりと2分ずらす。wrangler.toml の crons と同じ文字列にする） */
-const BILLS_CRON = '2-59/5 * * * *';
-/** 医療費の領収書の確認間隔（4分ずらす。wrangler.toml の crons と同じ文字列にする） */
-const MEDICAL_CRON = '4-59/5 * * * *';
+/** 予定の自動投稿（UTC。日本時間 20:00 と 7:00。wrangler.toml の crons と同じ文字列にする） */
+const DAILY_CRON = '0 11,22 * * *';
+/** おたより・請求書・医療費の確認（それぞれ5分おき。wrangler.toml の crons と同じ文字列にする） */
+const POLL_CRON = '0,2,4,5,7,9,10,12,14,15,17,19,20,22,24,25,27,29,30,32,34,35,37,39,40,42,44,45,47,49,50,52,54,55,57,59 * * * *';
+
+/** チャンネルIDが入っているか（空や、見本の「YOUR_〜」のままなら、その機能は使わない） */
+const isChannelSet = (id: string | undefined) => /^\d+$/.test(id ?? '');
+
+/**
+ * 実行予定時刻の「分」を5で割った余りで、確認する機能を1つだけ選ぶ（0：おたより、2：請求書、4：医療費）。
+ * 無料プランの上限（外部通信50回・CPU 10ミリ秒）があるので、1回の実行で複数の機能を動かさない
+ */
+async function runPoll(env: Env, scheduledTime: number): Promise<void> {
+  const minute = new Date(scheduledTime).getUTCMinutes();
+  switch (minute % 5) {
+    case 0:
+      return isChannelSet(env.OTAYORI_CHANNEL_ID) ? pollOtayori(env) : undefined;
+    case 2:
+      return isChannelSet(env.BILLS_CHANNEL_ID) ? pollBills(env) : undefined;
+    case 4:
+      return isChannelSet(env.MEDICAL_CHANNEL_ID) ? pollMedical(env) : undefined;
+    default:
+      console.error(`cron: 担当する処理がない時刻です（${minute}分）`);
+  }
+}
+
+/** AIコンシェルジュの古い記録を消す。失敗してもログに残すだけで、予定の投稿は続ける */
+async function purgeOldLogs(env: Env): Promise<void> {
+  try {
+    const count = await purgeConciergeLog(env);
+    if (count > 0) console.log(`concierge: 古い質問と回答の本文を消しました（${count}件）`);
+  } catch (e) {
+    console.error('concierge: 古い質問と回答の本文を消せませんでした', e);
+  }
+}
+
+/** 予定の自動投稿。朝は今日の予定、夜は明日の予定 */
+async function postDailySchedule(env: Env, scheduledTime: number): Promise<void> {
+  const members = await listMembers(env);
+  if (members.length === 0) return;
+  const at = new Date(scheduledTime);
+  const messages = await buildScheduleMessages(env, members, scheduledTargetDay(at, env.TIMEZONE), at);
+  for (const embeds of messages) {
+    await postWebhook(env.DISCORD_WEBHOOK_URL, { username: '家族の予定', embeds });
+  }
+}
 
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -68,17 +109,16 @@ export default {
 
   /** 定期実行（wrangler.toml の crons で設定） */
   async scheduled(controller: ScheduledController, env: Env, _ctx: ExecutionContext): Promise<void> {
-    if (controller.cron === OTAYORI_CRON) return pollOtayori(env);
-    if (controller.cron === BILLS_CRON) return pollBills(env);
-    if (controller.cron === MEDICAL_CRON) return pollMedical(env);
-
-    // 予定の自動投稿。朝は今日の予定、夜は明日の予定
-    const members = await listMembers(env);
-    if (members.length === 0) return;
-    const at = new Date(controller.scheduledTime);
-    const messages = await buildScheduleMessages(env, members, scheduledTargetDay(at, env.TIMEZONE), at);
-    for (const embeds of messages) {
-      await postWebhook(env.DISCORD_WEBHOOK_URL, { username: '家族の予定', embeds });
+    switch (controller.cron) {
+      case DAILY_CRON:
+        // 投稿の成否やメンバーの有無に関係なく消えるように、先に消す
+        await purgeOldLogs(env);
+        if (env.DAILY_POST === 'off') return;
+        return postDailySchedule(env, controller.scheduledTime);
+      case POLL_CRON:
+        return runPoll(env, controller.scheduledTime);
+      default:
+        console.error(`cron: 想定していない Cron です（${controller.cron}）。src/index.ts と wrangler.toml の設定を合わせてください`);
     }
   },
 } satisfies ExportedHandler<Env>;
