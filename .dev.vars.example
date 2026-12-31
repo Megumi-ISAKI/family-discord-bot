@@ -9,6 +9,11 @@ GUILD_ID=
 GOOGLE_CLIENT_ID=
 GOOGLE_CLIENT_SECRET=
 
+# npm run google-login-mcp 用（/質問 でカレンダーを読む MCP 専用のクライアント。
+# 「Use this client for an AI-powered agent」を選んで、上とは別に作ったもの）
+GOOGLE_MCP_CLIENT_ID=
+GOOGLE_MCP_CLIENT_SECRET=
+
 # OpenAI（Phase 3・4・5・6）
 OPENAI_API_KEY=
 

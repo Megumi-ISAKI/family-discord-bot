@@ -41,6 +41,7 @@ import {
 import { fetchIcs, icsItemsForDay, normalizeIcsUrl } from './ics';
 import { buildScheduleEmbeds, buildScheduleMessages, groupEmbeds } from './schedule';
 import { ConciergeLimitError, askConcierge } from './concierge';
+import { createMcpReader } from './calendar-mcp';
 import { announceOtayori, announcedUrl, chunkText, eventsForAttachment, getAnnounceState, getOtayoriEvent } from './otayori';
 import { addDays, addMinutes, formatDayLabel, localDateTimeString, parseDate, parseTime, todayYMD, ymdFromString, ymdString } from './time';
 
@@ -435,6 +436,9 @@ export function isPublicQuestion(i: Interaction): boolean {
   return i.data?.name === '質問' && getOption<boolean>(i, '自分だけ') !== true;
 }
 
+/** 予定の一覧の表示で、カレンダーを読む回数の上限（回答を作るときの上限とは別に数える） */
+const SCHEDULE_MCP_CALLS = 10;
+
 async function askQuestion(env: Env, i: Interaction, reply: Reply) {
   const question = getOption(i, '内容')!.trim();
   const name = displayName(i);
@@ -448,12 +452,12 @@ async function askQuestion(env: Env, i: Interaction, reply: Reply) {
 
   const quoted = question.length > 200 ? question.slice(0, 200) + '…' : question;
   const header = `💬 **${name}** さんの質問：${quoted}`;
-  const warning = result.warning ? `\n-# ⚠️ ${result.warning}` : '';
+  const warning = [result.calendarError, result.warning].map((w) => (w ? `\n-# ⚠️ ${w}` : '')).join('');
   const flags = isPublicQuestion(i) ? 0 : EPHEMERAL;
 
   // 予定の一覧：#📅-家族の予定 と同じ表示
   if (result.kind === 'schedule') {
-    const messages = groupEmbeds(await buildScheduleEmbeds(env, result.members, result.days));
+    const messages = groupEmbeds(await buildScheduleEmbeds(env, result.members, result.days, new Date(), createMcpReader(SCHEDULE_MCP_CALLS)));
     await reply({ content: `${header}\n\n${result.intro}${warning}`, embeds: messages[0] ?? [], components: [] });
     for (const embeds of messages.slice(1)) await followup(env.DISCORD_APPLICATION_ID, i.token, { embeds, flags });
     return;

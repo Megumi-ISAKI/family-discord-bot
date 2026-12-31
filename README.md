@@ -53,6 +53,7 @@ Discord ─(スラッシュコマンド)─▶ Cloudflare Workers ─▶ Google 
 | `src/commands.ts` | 各スラッシュコマンド・選択メニュー・入力候補の処理 |
 | `src/db.ts` | メンバー・カレンダーの読み書き（D1） |
 | `src/google.ts` | Googleカレンダーとのやり取り（認証、予定の取得・追加） |
+| `src/calendar-mcp.ts` | `/質問` 用の予定の読み取り（GoogleカレンダーのMCP） |
 | `src/ics.ts` | iCal URLからの予定の読み取り |
 | `src/schedule.ts` | 予定の整形、Discord投稿用の埋め込みの作成 |
 | `src/discord.ts` | Discordの署名検証、返信・Webhook投稿 |
@@ -62,7 +63,7 @@ Discord ─(スラッシュコマンド)─▶ Cloudflare Workers ─▶ Google 
 | `src/concierge.ts` | AIコンシェルジュ（`/質問`。カレンダー検索の関数呼び出しに対応） |
 | `src/bills.ts` / `src/sheets.ts` | 請求書・支払い管理（スプレッドシートへの転記、支払い状況の同期） |
 | `src/medical.ts` | 医療費の領収書（確定申告用。年ごとのシート・フォルダを自動作成） |
-| `scripts/google-login.mjs` | 家族アカウントでログインし、トークンをCloudflareに登録する（初回のみ） |
+| `scripts/google-login.mjs` | 家族アカウントでログインし、トークンをCloudflareに登録する（初回のみ。`--mcp` を付けると `/質問` のMCP用） |
 | `scripts/register-commands.mjs` | スラッシュコマンドをDiscordに登録する |
 | `schema.sql` | D1のテーブル定義（新規作成用） |
 | `migrations/` | 途中から機能を足す場合に、運用中のデータベースへ適用するSQL |
@@ -198,6 +199,24 @@ npm run google-login
 - 「このアプリは Google で確認されていません」と出たら、「詳細」→「（アプリ名）に移動」で進みます
 - 許可すると、トークンが自動で Cloudflare に登録されます（トークンは画面に表示されません）
 
+### `/質問` でカレンダーを読むための設定（MCP）
+
+Googleの規約（[Workspace AI Tools Addendum](https://workspace.google.com/terms/ai-tools/)。2027年2月1日から適用）では、AIに読ませるためにカレンダーの予定を取得するときは、Googleの **MCP** を使う必要があります。そのため `/質問` だけは、ほかの機能とは**別のOAuthクライアント**でカレンダーを読みます（予定の読み取りだけ）。設定しないと、`/質問` の回答に「予定を取得できませんでした」と出ます。ほかの機能には影響しません。
+
+1. **家族アカウントで** [Google Cloud Console](https://console.cloud.google.com/) を開き、このBotのプロジェクトを選びます
+2. 「API とサービス」→「ライブラリ」で **Calendar MCP API**（`calendarmcp.googleapis.com`）を検索して「有効にする」
+3. 「クライアント」→「クライアントを作成」→ アプリケーションの種類 **「デスクトップ アプリ」** を選び、**「Use this client for an AI-powered agent」（AIエージェント用）にチェックを入れて**作成します。最初に作ったクライアントはそのまま残します
+4. 表示されたクライアントIDとシークレットを、`.dev.vars` の `GOOGLE_MCP_CLIENT_ID`・`GOOGLE_MCP_CLIENT_SECRET` に入れます（行がなければ足します）
+5. 次を実行し、ブラウザで**家族アカウント**を選んで許可します。MCPに接続できることを確認してから、認証情報がCloudflareに登録されます。表示されるメインカレンダーの名前が、家族アカウントのものか確認してください
+
+   ```bash
+   npm run google-login-mcp
+   ```
+
+必要な権限（予定の読み取り）はログイン時に求めるので、「データアクセス」の画面でスコープを登録する必要はありません。Googleの審査も、家族だけで使うなら不要です（ログイン時に警告が出るだけです）。
+
+無料の標準枠（1日5,000リクエスト）で足ります。請求先アカウントの登録や、有料の Scaled Tier の有効化は不要です。
+
 ### 5. Discord と Workers をつなぐ
 
 1. Developer Portal の「General Information」→ **INTERACTIONS ENDPOINT URL** に、手順4の `https://〜.workers.dev` を貼り付けて保存します
@@ -229,6 +248,7 @@ npm run register-commands
 ## `/質問` で扱うデータ
 
 - 質問のたびに、質問の内容、30分以内の直前のやり取り、家族の表示名とDiscordのユーザーID、カレンダーの予定（14日分と、検索で見つかった予定）、保存済みのおたよりの文章を **OpenAI の API に送ります**（応答を保存しない設定）
+- Googleカレンダーの予定は、Googleの MCP サーバーから読みます（MCPを呼ぶのはBotで、OpenAIには整形した予定だけを渡します）
 - 質問と回答の本文は、続けて質問したときの文脈に使うため、D1 の `concierge_log` に保存します。回答には予定が含まれることがあります。**29日を過ぎた本文は、毎日2回の予定投稿の処理で空にするので、30日以内に消えます**。行とトークン数は、月の利用額の計算に使うので残します
 - D1 には過去の状態に戻す機能（Time Travel）があり、消した本文も、無料プランで7日間、有料プランで30日間は復元できる状態で残ります
 - Discord に投稿された回答は、この処理では消えません
@@ -247,6 +267,7 @@ npm run register-commands
   2. `npx wrangler tail` を5分ほど動かし、分の1の位が 0・2・4・5・7・9 の時刻に1回ずつ実行され、「想定していない Cron です」というログが出ないことを見ます
   3. 次の 7:00 か 20:00 に、予定が1回だけ投稿されることを見ます
 - **「アクセス許可が切れています」と出る**：`npm run google-login` をもう一度実行します
+- **`/質問` に「予定を取得できませんでした」と出る**：MCP用の設定がまだか、許可が切れています。「`/質問` でカレンダーを読むための設定（MCP）」を確認し、`npm run google-login-mcp` をもう一度実行します。1回の質問で読むカレンダーが多すぎるとき（30回まで）も出ます。失敗しても、ほかの方法では読みに行きません
 - **動作ログを見る**：`npx wrangler tail`
 - **読み取りがすべて失敗する・`/質問` が動かない（2026年12月11日以降）**：以前の設定で使っていた OpenAI の `gpt-5-mini` が提供終了になったためです。`wrangler.toml` を次のとおりに変えて `npm run deploy` します（新しいモデルは推論の量 `minimal` に対応していないため、モデル名と一緒に変えてください）
 
@@ -270,6 +291,8 @@ npm run register-commands
 ```bash
 npx wrangler d1 execute family-discord-bot --remote --file=migrations/0002_multi_calendar.sql
 ```
+
+**`/質問` を使っている場合**は、更新のときに「`/質問` でカレンダーを読むための設定（MCP）」も行ってください。行わないと、`/質問` がカレンダーの予定を読めなくなります。
 
 **Cronを5個使っていた以前の版から更新するとき**は、自分の `wrangler.toml` の `crons` も、`wrangler.toml.example` と同じ2個に書き換えてからデプロイしてください。古い文字列のままだと、予定の投稿も5分おきの確認も動きません。デプロイ後の確認方法は「よくある変更・トラブル」にあります。
 

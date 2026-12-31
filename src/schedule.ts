@@ -3,6 +3,7 @@
 
 import type { CalendarReg, Env, Member, ScheduleItem } from './types';
 import { GoogleAuthError, isSubCalendarId, listGoogleItemsBetween, type RangeItem } from './google';
+import type { GoogleReader } from './calendar-mcp';
 import { fetchIcs, icsItemsFromParsed, parseIcs } from './ics';
 import { FAMILY_USER_ID } from './db';
 import { addDays, compareYMD, dayRange, formatDayLabel, formatHM, todayYMD, ymdString, type YMD } from './time';
@@ -24,10 +25,10 @@ const MAX_EMBEDS_PER_MESSAGE = 10;
 type CalendarResult = { cal: CalendarReg; items?: RangeItem[]; error?: unknown };
 
 /** 1つのカレンダーの、first〜last（日本時間の日付）の予定をまとめて取得する（カレンダーごとに1回の通信） */
-async function fetchCalendarRange(env: Env, c: CalendarReg, first: YMD, last: YMD): Promise<RangeItem[]> {
+async function fetchCalendarRange(env: Env, c: CalendarReg, first: YMD, last: YMD, readGoogle: GoogleReader): Promise<RangeItem[]> {
   const tz = env.TIMEZONE;
   if (c.kind === 'google') {
-    return listGoogleItemsBetween(env, c.source, dayRange(first, tz).start, dayRange(last, tz).end, tz);
+    return readGoogle(env, c.source, dayRange(first, tz).start, dayRange(last, tz).end, tz);
   }
   const parsed = parseIcs(await fetchIcs(c.source));
   const items: RangeItem[] = [];
@@ -39,10 +40,10 @@ async function fetchCalendarRange(env: Env, c: CalendarReg, first: YMD, last: YM
   return items;
 }
 
-async function fetchMemberRange(env: Env, member: Member, first: YMD, last: YMD): Promise<CalendarResult[]> {
+async function fetchMemberRange(env: Env, member: Member, first: YMD, last: YMD, readGoogle: GoogleReader): Promise<CalendarResult[]> {
   return Promise.all(
     member.calendars.map((cal) =>
-      fetchCalendarRange(env, cal, first, last).then(
+      fetchCalendarRange(env, cal, first, last, readGoogle).then(
         (items) => ({ cal, items }),
         (error) => ({ cal, error }),
       ),
@@ -219,14 +220,21 @@ export function groupEmbeds(embeds: Embed[]): Embed[][] {
 /**
  * 指定した日（複数可）の、メンバー全員分の予定の埋め込みを作る。1日につき1つ（多いときは複数）
  * now：見出しの「今日」「明日」を判断する基準の時刻（自動投稿では実行予定時刻）
+ * readGoogle：Google カレンダーの読み取り方法。AI が期間を決める `/質問` では MCP を使う
  */
-export async function buildScheduleEmbeds(env: Env, members: Member[], days: YMD[], now = new Date()): Promise<Embed[]> {
+export async function buildScheduleEmbeds(
+  env: Env,
+  members: Member[],
+  days: YMD[],
+  now = new Date(),
+  readGoogle: GoogleReader = listGoogleItemsBetween,
+): Promise<Embed[]> {
   if (days.length === 0) return [];
   const tz = env.TIMEZONE;
   const first = days[0];
   const last = days[days.length - 1];
   const [perMember, related] = await Promise.all([
-    Promise.all(members.map((m) => fetchMemberRange(env, m, first, last))),
+    Promise.all(members.map((m) => fetchMemberRange(env, m, first, last, readGoogle))),
     fetchRelatedOtayori(env, days),
   ]);
 

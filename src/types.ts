@@ -13,6 +13,10 @@ export interface Env {
   GOOGLE_CLIENT_SECRET: string;
   /** npm run google-login で取得する */
   GOOGLE_REFRESH_TOKEN: string;
+  /** `/質問` 用のカレンダーの MCP（読み取り専用。npm run google-login-mcp で登録する）。上の GOOGLE_〜 とは別のクライアント */
+  GOOGLE_MCP_CLIENT_ID?: string;
+  GOOGLE_MCP_CLIENT_SECRET?: string;
+  GOOGLE_MCP_REFRESH_TOKEN?: string;
   /** おたよりOCR（Phase 3） */
   DISCORD_BOT_TOKEN: string;
   OPENAI_API_KEY: string;

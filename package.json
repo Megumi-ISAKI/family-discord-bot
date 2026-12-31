@@ -8,7 +8,8 @@
     "typecheck": "tsc",
     "register-commands": "node --env-file=.dev.vars scripts/register-commands.mjs",
     "db:init": "wrangler d1 execute family-discord-bot --remote --file=schema.sql",
-    "google-login": "node --env-file=.dev.vars scripts/google-login.mjs"
+    "google-login": "node --env-file=.dev.vars scripts/google-login.mjs",
+    "google-login-mcp": "node --env-file=.dev.vars scripts/google-login.mjs --mcp"
   },
   "type": "module",
   "dependencies": {

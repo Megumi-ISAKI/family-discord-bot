@@ -54,6 +54,12 @@ export function localDateTimeString(ymd: YMD, hm: HM): string {
   return `${ymdString(ymd)}T${pad(hm.h)}:${pad(hm.m)}:00`;
 }
 
+/** 日時を、tz の現地時刻の文字列（YYYY-MM-DDTHH:MM:SS。時差の表記なし）にする */
+export function zonedDateTimeString(at: Date, tz: string): string {
+  const p = zonedParts(tz, at);
+  return `${ymdString(p)}T${pad(p.h)}:${pad(p.mi)}:${pad(p.s)}`;
+}
+
 function tzOffsetMinutes(tz: string, at: Date): number {
   const p = zonedParts(tz, at);
   return (Date.UTC(p.y, p.m - 1, p.d, p.h, p.mi, p.s) - at.getTime()) / 60000;

@@ -3,7 +3,8 @@
 
 import type { Env, Member } from './types';
 import { FAMILY_USER_ID, listMembers } from './db';
-import { listGoogleItemsBetween, type RangeItem } from './google';
+import type { RangeItem } from './google';
+import { createMcpReader, type GoogleReader } from './calendar-mcp';
 import { calendarLabel } from './schedule';
 import { fetchIcs, icsItemsFromParsed, parseIcs } from './ics';
 import { addDays, dayRange, formatDayLabel, formatHM, todayYMD, ymdString, type YMD } from './time';
@@ -18,6 +19,8 @@ const MAX_CHARS_PER_OTAYORI = 3000;
 /** 続けて質問したとき、前のやり取りを何件・何分前まで踏まえるか */
 const HISTORY_COUNT = 3;
 const HISTORY_MINUTES = 30;
+/** 回答を作るときに、カレンダー（MCP）を読む回数の上限。無料プランの外部通信50回から、OpenAI・Discord などの分を残しておく */
+const MAX_MCP_CALLS = 30;
 /** 1人1日の質問回数の上限 */
 export const DAILY_LIMIT_PER_USER = 30;
 /** 月の利用額がこの割合を超えたら、回答の最後に知らせる */
@@ -88,8 +91,14 @@ function parseYmd(s: string): YMD {
   return { y, m, d };
 }
 
+/** 1回の質問で使うカレンダーの読み取り。取得できなかったカレンダーの名前を failed に集めて、回答に必ず表示する */
+interface CalendarSession {
+  readGoogle: GoogleReader;
+  failed: Set<string>;
+}
+
 /** 1人分の、今日から CALENDAR_DAYS 日間の予定 */
-async function memberCalendarText(env: Env, member: Member, today: YMD): Promise<string> {
+async function memberCalendarText(env: Env, session: CalendarSession, member: Member, today: YMD): Promise<string> {
   const tz = env.TIMEZONE;
   const start = dayRange(today, tz).start;
   const end = dayRange(addDays(today, CALENDAR_DAYS - 1), tz).end;
@@ -101,7 +110,7 @@ async function memberCalendarText(env: Env, member: Member, today: YMD): Promise
       const label = calendarLabel(member, c);
       try {
         if (c.kind === 'google') {
-          for (const it of await listGoogleItemsBetween(env, c.source, start, end, tz)) lines.push(rangeLine({ ...it, calendar: label }, tz));
+          for (const it of await session.readGoogle(env, c.source, start, end, tz)) lines.push(rangeLine({ ...it, calendar: label }, tz));
         } else {
           const parsed = parseIcs(await fetchIcs(c.source));
           for (let i = 0; i < CALENDAR_DAYS; i++) {
@@ -113,18 +122,19 @@ async function memberCalendarText(env: Env, member: Member, today: YMD): Promise
         }
       } catch (e) {
         console.error('concierge calendar failed', member.user_id, c.id, e);
+        session.failed.add(`${member.display_name}：${c.label}`);
         notes.push(`（${c.label} の予定は取得できませんでした）`);
       }
     }),
   );
 
   const unique = [...new Map(lines.map((l) => [l.text, l])).values()].sort((a, b) => a.sortKey.localeCompare(b.sortKey));
-  return [`### ${member.display_name}`, ...(unique.length ? unique.map((l) => l.text) : ['- 予定なし']), ...notes].join('\n');
+  return [`### ${member.display_name}`, ...(unique.length || notes.length ? unique.map((l) => l.text) : ['- 予定なし']), ...notes].join('\n');
 }
 
-async function calendarContext(env: Env, members: Member[], today: YMD): Promise<string> {
+async function calendarContext(env: Env, session: CalendarSession, members: Member[], today: YMD): Promise<string> {
   if (members.length === 0) return '（カレンダーを登録している家族はいません）';
-  const parts = await Promise.all(members.map((m) => memberCalendarText(env, m, today)));
+  const parts = await Promise.all(members.map((m) => memberCalendarText(env, session, m, today)));
   return parts.join('\n\n');
 }
 
@@ -265,19 +275,20 @@ const TOOLS = [
 /** search_calendar の実行。見つかった予定を「- 名前：日時 予定名」の形で返す */
 async function searchCalendar(
   env: Env,
+  session: CalendarSession,
   members: Member[],
   args: { keyword?: string; from_date?: string; to_date?: string; member_ids?: string[] },
   today: YMD,
 ): Promise<string> {
   const keyword = (args.keyword ?? '').trim();
   if (!keyword) return 'キーワードが空です。';
-  const result = await searchCalendarOnce(env, members, { ...args, keyword }, today);
+  const result = await searchCalendarOnce(env, session, members, { ...args, keyword }, today);
   // 狭い期間で見つからなかったときは、今日から1年先まで広げて探し直す（AI が期間を短く指定しすぎる場合の対策）
   const first = toYmd(args.from_date ?? '') ?? today;
   const last = toYmd(args.to_date ?? '');
   const narrow = last && ymdString(last) < ymdString(addDays(first, SEARCH_DEFAULT_DAYS - 1));
   if (result.count === 0 && narrow && ymdString(first) >= ymdString(today)) {
-    const wider = await searchCalendarOnce(env, members, { ...args, keyword, to_date: '' }, today);
+    const wider = await searchCalendarOnce(env, session, members, { ...args, keyword, to_date: '' }, today);
     return `${result.text}\n\n期間を1年先まで広げて探し直しました：\n${wider.text}`;
   }
   return result.text;
@@ -285,6 +296,7 @@ async function searchCalendar(
 
 async function searchCalendarOnce(
   env: Env,
+  session: CalendarSession,
   members: Member[],
   args: { keyword: string; from_date?: string; to_date?: string; member_ids?: string[] },
   today: YMD,
@@ -310,8 +322,8 @@ async function searchCalendarOnce(
           let items: RangeItem[];
           if (c.kind === 'google') {
             // Google の検索で見つからなければ、期間内の予定から文字で探す（日本語の部分一致の取りこぼし対策）
-            items = await listGoogleItemsBetween(env, c.source, start, end, tz, keyword);
-            if (items.length === 0) items = (await listGoogleItemsBetween(env, c.source, start, end, tz)).filter(matches);
+            items = await session.readGoogle(env, c.source, start, end, tz, keyword);
+            if (items.length === 0) items = (await session.readGoogle(env, c.source, start, end, tz)).filter(matches);
           } else {
             const parsed = parseIcs(await fetchIcs(c.source));
             items = [];
@@ -325,6 +337,7 @@ async function searchCalendarOnce(
           }
         } catch (e) {
           console.error('search_calendar failed', m.user_id, c.id, e);
+          session.failed.add(`${m.display_name}：${c.label}`);
           notes.push(`（${m.display_name}の「${c.label}」は検索できませんでした）`);
         }
       }),
@@ -357,8 +370,8 @@ const SCHEMA = {
 // ───────────── 本体 ─────────────
 
 export type ConciergeAnswer =
-  | { kind: 'schedule'; intro: string; days: YMD[]; members: Member[]; warning?: string }
-  | { kind: 'answer'; answer: string; sources: OtayoriSource[]; warning?: string };
+  | { kind: 'schedule'; intro: string; days: YMD[]; members: Member[]; warning?: string; calendarError?: string }
+  | { kind: 'answer'; answer: string; sources: OtayoriSource[]; warning?: string; calendarError?: string };
 
 function toYmd(s: string): YMD | null {
   const m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
@@ -391,7 +404,8 @@ export async function askConcierge(env: Env, user: { id: string; name: string },
   const now = new Date();
   const today = todayYMD(tz, now);
   const members = await listMembers(env);
-  const [calendar, otayori, history] = await Promise.all([calendarContext(env, members, today), otayoriContext(env), historyContext(env, user.id)]);
+  const session: CalendarSession = { readGoogle: createMcpReader(MAX_MCP_CALLS), failed: new Set() };
+  const [calendar, otayori, history] = await Promise.all([calendarContext(env, session, members, today), otayoriContext(env), historyContext(env, user.id)]);
 
   const data = `# 家族の予定（今日から${CALENDAR_DAYS}日間）\n${calendar}\n\n# 保存されたおたより（新しい順）\n${otayori.text}`;
   const baseBody: Record<string, unknown> = {
@@ -439,7 +453,7 @@ export async function askConcierge(env: Env, user: { id: string; name: string },
       calls.map(async (c) => ({
         type: 'function_call_output',
         call_id: c.call_id,
-        output: c.name === 'search_calendar' ? await searchCalendar(env, members, JSON.parse(c.arguments ?? '{}'), today) : '未対応のツールです',
+        output: c.name === 'search_calendar' ? await searchCalendar(env, session, members, JSON.parse(c.arguments ?? '{}'), today) : '未対応のツールです',
       })),
     );
     input = [...input, ...(json.output ?? []), ...outputs];
@@ -467,6 +481,8 @@ export async function askConcierge(env: Env, user: { id: string; name: string },
   await env.DB.prepare('INSERT INTO concierge_log (user_id, question, answer, input_tokens, output_tokens) VALUES (?, ?, ?, ?, ?)')
     .bind(user.id, question, logged, usage.input_tokens, usage.output_tokens)
     .run();
+
+  if (session.failed.size) result.calendarError = `予定を取得できませんでした（${[...session.failed].join('、')}）。回答に反映されていない予定があります。`;
 
   const after = spent + (usage.input_tokens * Number(env.OPENAI_PRICE_INPUT_PER_M) + usage.output_tokens * Number(env.OPENAI_PRICE_OUTPUT_PER_M)) / 1_000_000;
   if (after >= budget * WARN_RATIO) {
